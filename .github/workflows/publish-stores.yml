@@ -51,9 +51,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
-          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
-          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
-          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
@@ -79,10 +76,7 @@ jobs:
 
           chrome_configured=false
           if [ -n "${CWS_PUBLISHER_ID}" ] \
-            && [ -n "${CWS_EXTENSION_ID}" ] \
-            && [ -n "${CWS_CLIENT_ID}" ] \
-            && [ -n "${CWS_CLIENT_SECRET}" ] \
-            && [ -n "${CWS_REFRESH_TOKEN}" ]; then
+            && [ -n "${CWS_EXTENSION_ID}" ]; then
             chrome_configured=true
           fi
 
@@ -98,7 +92,7 @@ jobs:
           {
             echo "### Store publishing configuration"
             echo "- Release: \`${RELEASE_TAG}\`"
-            echo "- Chrome Web Store credentials: ${chrome_configured}"
+            echo "- Chrome Web Store OIDC configuration: ${chrome_configured}"
             echo "- Firefox AMO credentials: ${firefox_configured}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -109,6 +103,13 @@ jobs:
       needs.preflight.outputs.chrome_configured == 'true' &&
       (github.event_name == 'release' || github.event_name == 'workflow_run' || inputs.publish_chrome == true)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GOOGLE_CLOUD_PROJECT: my-project-439805
+      WORKLOAD_IDENTITY_PROVIDER: projects/426077930423/locations/global/workloadIdentityPools/github-actions/providers/github
+      GOOGLE_SERVICE_ACCOUNT: ytd-publisher-ci@my-project-439805.iam.gserviceaccount.com
     steps:
       - name: Download release package
         env:
@@ -122,27 +123,24 @@ jobs:
             --pattern extension-chrome.zip \
             --dir artifacts
 
-      - name: Obtain Chrome Web Store access token
-        id: token
+      - name: Authenticate to Google Cloud with GitHub OIDC
+        id: google-auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ env.GOOGLE_CLOUD_PROJECT }}
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GOOGLE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+
+      - name: Mask Chrome Web Store access token
         env:
-          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
-          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
-          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
-        run: |
-          set -euo pipefail
-          response="$(curl --fail-with-body --silent --show-error --retry 3 \
-            -X POST 'https://oauth2.googleapis.com/token' \
-            --data-urlencode "client_id=${CWS_CLIENT_ID}" \
-            --data-urlencode "client_secret=${CWS_CLIENT_SECRET}" \
-            --data-urlencode "refresh_token=${CWS_REFRESH_TOKEN}" \
-            --data-urlencode 'grant_type=refresh_token')"
-          access_token="$(jq -er '.access_token' <<<"${response}")"
-          echo "::add-mask::${access_token}"
-          echo "access_token=${access_token}" >> "${GITHUB_OUTPUT}"
+          ACCESS_TOKEN: ${{ steps.google-auth.outputs.access_token }}
+        run: echo "::add-mask::${ACCESS_TOKEN}"
 
       - name: Upload package
         env:
-          ACCESS_TOKEN: ${{ steps.token.outputs.access_token }}
+          ACCESS_TOKEN: ${{ steps.google-auth.outputs.access_token }}
           CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
         run: |
@@ -183,7 +181,7 @@ jobs:
 
       - name: Submit package for review
         env:
-          ACCESS_TOKEN: ${{ steps.token.outputs.access_token }}
+          ACCESS_TOKEN: ${{ steps.google-auth.outputs.access_token }}
           CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
         run: |
