@@ -107,7 +107,7 @@ jobs:
     needs: preflight
     if: >-
       needs.preflight.outputs.chrome_configured == 'true' &&
-      (github.event_name == 'release' || inputs.publish_chrome == true)
+      (github.event_name == 'release' || github.event_name == 'workflow_run' || inputs.publish_chrome == true)
     runs-on: ubuntu-latest
     steps:
       - name: Download release package
@@ -199,7 +199,7 @@ jobs:
     needs: preflight
     if: >-
       needs.preflight.outputs.firefox_configured == 'true' &&
-      (github.event_name == 'release' || inputs.publish_firefox == true)
+      (github.event_name == 'release' || github.event_name == 'workflow_run' || inputs.publish_firefox == true)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository metadata
