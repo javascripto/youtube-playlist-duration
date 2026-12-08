@@ -1,0 +1,13 @@
+{
+  "summary": {
+    "en-US": "Shows the total duration of visible YouTube playlist videos in the playlist title.",
+    "pt-BR": "Exibe no título da playlist a duração total dos vídeos visíveis de uma playlist do YouTube."
+  },
+  "categories": ["other"],
+  "version": {
+    "license": "all-rights-reserved"
+  },
+  "homepage": {
+    "en-US": "https://github.com/javascripto/youtube-playlist-duration"
+  }
+}

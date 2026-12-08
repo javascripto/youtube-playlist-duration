@@ -37,6 +37,11 @@ npm run package:firefox  # gera extension-firefox.zip
 
 Os scripts de automação são escritos em TypeScript e executados com `tsx`.
 
+## Publicação nas lojas
+
+Veja [STORE_PUBLISHING.md](./STORE_PUBLISHING.md) para configurar as submissões
+automáticas do GitHub Actions para a Chrome Web Store e o Firefox AMO.
+
 ## Estrutura do Projeto
 
 - `src/background/index.ts`: script de background

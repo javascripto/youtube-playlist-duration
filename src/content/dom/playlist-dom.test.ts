@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
 
-import {
-  getPlaylistDurationLabels,
-  readPlaylistDom,
-} from './playlist-dom';
+import { getPlaylistDurationLabels, readPlaylistDom } from './playlist-dom';
 
 describe('readPlaylistDom', () => {
   afterEach(() => {
@@ -11,7 +8,8 @@ describe('readPlaylistDom', () => {
   });
 
   test('returns not-ready when playlist container is missing', () => {
-    document.body.innerHTML = '<div id="header-contents"><h3><a>Playlist</a></h3></div>';
+    document.body.innerHTML =
+      '<div id="header-contents"><h3><a>Playlist</a></h3></div>';
 
     expect(readPlaylistDom()).toEqual({
       status: 'not-ready',
@@ -102,6 +100,43 @@ describe('readPlaylistDom', () => {
 
     expect(result.data.durationLabels).toEqual(['02:00']);
     expect(result.data.titleElement.textContent).toBe('My Playlist');
+  });
+
+  test('supports the current YouTube thumbnail duration markup', () => {
+    document.body.innerHTML = [
+      '<div id="header-contents"><h3><a>My Playlist</a></h3></div>',
+      '<div id="secondary-inner">',
+      '  <div id="playlist">',
+      '    <div id="container">',
+      '      <div id="items" class="playlist-items">',
+      '        <ytd-playlist-panel-video-renderer>',
+      '          <ytd-thumbnail-overlay-time-status-renderer>',
+      '            <badge-shape>',
+      '              <div class="ytBadgeShapeText">8:12</div>',
+      '            </badge-shape>',
+      '          </ytd-thumbnail-overlay-time-status-renderer>',
+      '        </ytd-playlist-panel-video-renderer>',
+      '        <ytd-playlist-panel-video-renderer>',
+      '          <ytd-thumbnail-overlay-time-status-renderer>',
+      '            <badge-shape>',
+      '              <div class="ytBadgeShapeText">1:02:03</div>',
+      '            </badge-shape>',
+      '          </ytd-thumbnail-overlay-time-status-renderer>',
+      '        </ytd-playlist-panel-video-renderer>',
+      '      </div>',
+      '    </div>',
+      '  </div>',
+      '</div>',
+    ].join('');
+
+    const result = readPlaylistDom();
+
+    expect(result.status).toBe('ready');
+    if (result.status !== 'ready') {
+      return;
+    }
+
+    expect(result.data.durationLabels).toEqual(['8:12', '1:02:03']);
   });
 });
 

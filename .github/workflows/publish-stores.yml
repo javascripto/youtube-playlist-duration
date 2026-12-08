@@ -1,0 +1,216 @@
+name: Publish Browser Stores
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Existing GitHub release tag to publish
+        required: true
+        type: string
+      publish_chrome:
+        description: Submit the Chrome package to the Chrome Web Store
+        required: true
+        default: true
+        type: boolean
+      publish_firefox:
+        description: Submit the Firefox package to AMO
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Check store publishing configuration
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.config.outputs.release_tag }}
+      chrome_configured: ${{ steps.config.outputs.chrome_configured }}
+      firefox_configured: ${{ steps.config.outputs.firefox_configured }}
+    steps:
+      - name: Resolve configuration
+        id: config
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag_name }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${RELEASE_TAG}" ]; then
+            echo "A release tag is required."
+            exit 1
+          fi
+
+          chrome_configured=false
+          if [ -n "${CWS_PUBLISHER_ID}" ] \
+            && [ -n "${CWS_EXTENSION_ID}" ] \
+            && [ -n "${CWS_CLIENT_ID}" ] \
+            && [ -n "${CWS_CLIENT_SECRET}" ] \
+            && [ -n "${CWS_REFRESH_TOKEN}" ]; then
+            chrome_configured=true
+          fi
+
+          firefox_configured=false
+          if [ -n "${AMO_JWT_ISSUER}" ] && [ -n "${AMO_JWT_SECRET}" ]; then
+            firefox_configured=true
+          fi
+
+          echo "release_tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "chrome_configured=${chrome_configured}" >> "${GITHUB_OUTPUT}"
+          echo "firefox_configured=${firefox_configured}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Store publishing configuration"
+            echo "- Release: \`${RELEASE_TAG}\`"
+            echo "- Chrome Web Store credentials: ${chrome_configured}"
+            echo "- Firefox AMO credentials: ${firefox_configured}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  publish-chrome:
+    name: Submit to Chrome Web Store
+    needs: preflight
+    if: >-
+      needs.preflight.outputs.chrome_configured == 'true' &&
+      (github.event_name == 'release' || inputs.publish_chrome == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          gh release download "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern extension-chrome.zip \
+            --dir artifacts
+
+      - name: Obtain Chrome Web Store access token
+        id: token
+        env:
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          response="$(curl --fail-with-body --silent --show-error --retry 3 \
+            -X POST 'https://oauth2.googleapis.com/token' \
+            --data-urlencode "client_id=${CWS_CLIENT_ID}" \
+            --data-urlencode "client_secret=${CWS_CLIENT_SECRET}" \
+            --data-urlencode "refresh_token=${CWS_REFRESH_TOKEN}" \
+            --data-urlencode 'grant_type=refresh_token')"
+          access_token="$(jq -er '.access_token' <<<"${response}")"
+          echo "access_token=${access_token}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload package
+        env:
+          ACCESS_TOKEN: ${{ steps.token.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          set -euo pipefail
+          endpoint="https://chromewebstore.googleapis.com/upload/v2/publishers/${CWS_PUBLISHER_ID}/items/${CWS_EXTENSION_ID}:upload"
+          response="$(curl --fail-with-body --silent --show-error --retry 3 \
+            -X POST \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -T artifacts/extension-chrome.zip \
+            "${endpoint}")"
+          echo "${response}" | jq .
+
+          state="$(jq -r '.uploadState // empty' <<<"${response}")"
+          for attempt in $(seq 1 20); do
+            case "${state}" in
+              SUCCESS)
+                exit 0
+                ;;
+              FAILURE|NOT_FOUND)
+                jq -r '.itemError[]? // "Chrome Web Store upload failed"' <<<"${response}" >&2
+                exit 1
+                ;;
+              IN_PROGRESS)
+                sleep 15
+                response="$(curl --fail-with-body --silent --show-error --retry 3 \
+                  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+                  "https://chromewebstore.googleapis.com/v2/publishers/${CWS_PUBLISHER_ID}/items/${CWS_EXTENSION_ID}:fetchStatus")"
+                state="$(jq -r '.uploadState // empty' <<<"${response}")"
+                ;;
+              *)
+                echo "Unexpected Chrome Web Store upload state: ${state}" >&2
+                exit 1
+                ;;
+            esac
+          done
+          echo "Chrome Web Store upload did not finish within the polling window." >&2
+          exit 1
+
+      - name: Submit package for review
+        env:
+          ACCESS_TOKEN: ${{ steps.token.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error --retry 3 \
+            -X POST \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            "https://chromewebstore.googleapis.com/v2/publishers/${CWS_PUBLISHER_ID}/items/${CWS_EXTENSION_ID}:publish" \
+            | jq .
+          echo "Chrome Web Store submission sent for review." >> "${GITHUB_STEP_SUMMARY}"
+
+  publish-firefox:
+    name: Submit to Firefox AMO
+    needs: preflight
+    if: >-
+      needs.preflight.outputs.firefox_configured == 'true' &&
+      (github.event_name == 'release' || inputs.publish_firefox == true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository metadata
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download release package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts dist/firefox
+          gh release download "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern extension-firefox.zip \
+            --dir artifacts
+          unzip -q artifacts/extension-firefox.zip -d dist/firefox
+
+      - name: Submit to Firefox AMO
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          set -euo pipefail
+          npx --yes web-ext@10.8.0 sign \
+            --source-dir=dist/firefox \
+            --channel=listed \
+            --amo-metadata=amo-metadata.json \
+            --api-key="${AMO_JWT_ISSUER}" \
+            --api-secret="${AMO_JWT_SECRET}" \
+            --approval-timeout=0 \
+            --timeout=300000
+          echo "Firefox AMO submission sent for review." >> "${GITHUB_STEP_SUMMARY}"

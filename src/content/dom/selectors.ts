@@ -9,5 +9,6 @@ export const PLAYLIST_TITLE_SELECTORS = [
 ] as const;
 
 export const TIME_DISPLAY_SELECTORS = [
+  'ytd-thumbnail-overlay-time-status-renderer .ytBadgeShapeText',
   'span.style-scope.ytd-thumbnail-overlay-time-status-renderer',
 ] as const;
