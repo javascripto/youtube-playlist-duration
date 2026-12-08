@@ -1,0 +1,55 @@
+name: Verify Chrome Web Store OIDC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Chrome Web Store API access
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GOOGLE_CLOUD_PROJECT: my-project-439805
+      WORKLOAD_IDENTITY_PROVIDER: projects/426077930423/locations/global/workloadIdentityPools/github-actions/providers/github
+      GOOGLE_SERVICE_ACCOUNT: ytd-publisher-ci@my-project-439805.iam.gserviceaccount.com
+    steps:
+      - name: Authenticate to Google Cloud with GitHub OIDC
+        id: google-auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ env.GOOGLE_CLOUD_PROJECT }}
+          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GOOGLE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+
+      - name: Check Chrome Web Store API access
+        env:
+          ACCESS_TOKEN: ${{ steps.google-auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          set -euo pipefail
+
+          echo "::add-mask::${ACCESS_TOKEN}"
+          endpoint="https://chromewebstore.googleapis.com/v2/publishers/${CWS_PUBLISHER_ID}/items/${CWS_EXTENSION_ID}:fetchStatus"
+          response_file="$(mktemp)"
+          http_code="$(curl --silent --show-error --retry 3 \
+            --output "${response_file}" \
+            --write-out '%{http_code}' \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            "${endpoint}")"
+
+          if [ "${http_code}" != "200" ]; then
+            echo "Chrome Web Store API returned HTTP ${http_code}." >&2
+            jq . "${response_file}" >&2 || cat "${response_file}" >&2
+            exit 1
+          fi
+
+          echo "Chrome Web Store API access verified (HTTP 200)."
+          jq '{uploadState, publishState}' "${response_file}"
