@@ -4,6 +4,11 @@ on:
   release:
     types:
       - published
+  workflow_run:
+    workflows:
+      - Release
+    types:
+      - completed
   workflow_dispatch:
     inputs:
       tag_name:
@@ -27,6 +32,9 @@ permissions:
 jobs:
   preflight:
     name: Check store publishing configuration
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.config.outputs.release_tag }}
@@ -37,7 +45,10 @@ jobs:
         id: config
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag_name }}
+          RELEASE_TAG_INPUT: ${{ github.event.release.tag_name || inputs.tag_name }}
+          RELEASE_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          GH_TOKEN: ${{ github.token }}
           CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
           CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
@@ -47,6 +58,19 @@ jobs:
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           set -euo pipefail
+
+          if [ "${RELEASE_WORKFLOW_CONCLUSION}" = "failure" ] \
+            || [ "${RELEASE_WORKFLOW_CONCLUSION}" = "cancelled" ]; then
+            echo "The Release workflow did not complete successfully; skipping store publishing."
+            exit 0
+          fi
+
+          RELEASE_TAG="${RELEASE_TAG_INPUT}"
+          if [ -z "${RELEASE_TAG}" ] && [ -n "${RELEASE_HEAD_SHA}" ]; then
+            RELEASE_TAG="$(gh api \
+              "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_HEAD_SHA}/tags" \
+              --jq '.[].name' | sort -V | tail -n 1)"
+          fi
 
           if [ -z "${RELEASE_TAG}" ]; then
             echo "A release tag is required."
